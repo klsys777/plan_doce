@@ -1,5 +1,5 @@
 # 21 自由度灵巧手嵌入式软件架构（EtherCAT 版）
-设计文档，更新于 2026-11-24。依据双 GD32H75EYMJ6A 硬件架构编写；
+设计文档，更新于 2026-11-25。依据双 GD32H75EYMJ6A 硬件架构编写；
 
 ## 1. 设计思路
 
@@ -251,19 +251,17 @@ MDK-ARM/                       一个通用固件编译目标，主副烧录相�
 
 ### 通用固件与角色锁定
 
-两颗 MCU 使用相同固件，采用 PH10（球位 T13）识别角色：**高电平 1 为主 MCU，低电平 0 为副 MCU**。运行时身份记为 `mcu_role`；枚举值是软件标识，不直接等于引脚电平。
+两颗 MCU 使用相同固件，采用 PH10（球位 T13）识别角色：**高电平 1 为主 MCU，低电平 0 为副 MCU**。运行时角色为 `hand_role_t`；枚举值是软件标识，不直接等于引脚电平。
 
 ```c
 typedef enum {
-    MCU_ROLE_PRIMARY = 0,   /* 主 MCU，PH10 为高 */
-    MCU_ROLE_SECONDARY = 1  /* 副 MCU，PH10 为低 */
-} mcu_role_t;
+    HAND_ROLE_PRIMARY = 0,   /* 主 MCU，PH10 为高 */
+    HAND_ROLE_SECONDARY = 1  /* 副 MCU，PH10 为低 */
+} hand_role_t;
 
-/* role_pin_high 为启动时完成稳定采样后的电平，不是运行期间反复读取。 */
-mcu_role = role_pin_high ? MCU_ROLE_PRIMARY : MCU_ROLE_SECONDARY;
 ```
 
-- `mcu_role` 由启动模块一次赋值，其他模块只读；禁止在循环或中断中按引脚电平重新分配主副功能。只有上电 / 复位才重新识别。
+- 角色由启动阶段 `Hand_Config_SetRole` 一次写入，其他模块经 `Hand_Config_Role()` 只读；禁止在循环或中断中按引脚电平重新分配主副功能。只有上电 / 复位才重新识别。
 - 通用固件包含两套角色资源及对象字典 / 映射配置，须在 SSC 初始化前选定并锁定。
 
 
