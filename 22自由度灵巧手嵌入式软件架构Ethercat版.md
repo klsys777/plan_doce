@@ -119,7 +119,7 @@ EtherCAT 与 CAN FD 两个入口常开 hand_controller 提交同一份数据，�
 ### 4.3 整手完整数据流
 
 两条入口的数据都汇入本机 hand_controller 快照（21 电机槽 + 6 触觉槽）
-
+(用户提示词：各外设获取到数据，经解析后放到hand_controller，EC和CANFD接口可以获取和发送数据到hand_controller)
 **下行（命令 → 电机）**
 
 ```text
