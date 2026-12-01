@@ -18,7 +18,7 @@
 | //0x14nn | RxPDO Parameter (0x1400 - 0x15FF) |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| //0x16nn | RxPDO Mapping (0x1600 - 0x17FF) | NOTE: if no RxPDO mapping object is defined the will  be created automatically |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| //0x16nn | RxPDO Mapping (0x1600 - 0x17FF) |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | //0x18nn | TxPDO Paramter (0x1800 - 0x19FF) |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
@@ -27,10 +27,10 @@
 | //0x1Ann | TxPDO Mapping (0x1A00 - 0x1BFF) | NOTE: if no TxPDO mapping object is defined the will  be created automatically |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| //0x1C12 | SyncManager 2 Assignment | NOTE: if this object is not defined it will  be created automatically |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| //0x1C12 | SyncManager 2 Assignment |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| //0x1C13 | SyncManager 3 Assignment | NOTE: if this object is not defined it will  be created automatically |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| //0x1C13 | SyncManager 3 Assignment |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | //0x6nnx | Input Data of the Module (0x6000 - 0x6FFF) |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
