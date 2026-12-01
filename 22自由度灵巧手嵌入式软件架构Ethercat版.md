@@ -123,58 +123,36 @@ EtherCAT 与 CAN FD 两个入口常开 hand_controller 提交同一份数据，�
 **下行（命令 → 电机）**
 
 ```text
-EtherCAT RxPDO
-      |
-      v
-PDO 数据解析
-      |
-      v
-提取控制字、模式、目标值
-      |
-      v
-关节 ID 映射
-      |
-      v
-motor_converter
-      |
-      v
-motor_manager
-      |
-      v
-ZJ CAN FD 编码
-      |
-      v
-CAN FD 发送
-      |
-      v
-电机驱动器
+APPL_OutputMapping()                       // 解析本从站的 RxPDO
+    Hand_Data_Publish()                    // 提交控制字和关节目标
+        Hand_Command()                     // 处理控制字变化
+        Hand_Data_Exchange()               // 按节点选择本拍事务
+            Motor_Manager_SetCtrlWord()    // 使能或失能
+            Motor_Manager_Read()           // 轮询反馈
+            Motor_Manager_SetTargetPos()   // 运行时提交目标位置
+
+Motor_Manager_Poll()                       // 主循环推进待发事务
+    Mgr_PollNode()
+        BSP_Canfd_MotorSend()              // 将已编码的 ZJ 帧递交给 CAN 邮箱
 ```
 
 **上行（电机 / 触觉 → 主站）**
 
 ```text
-电机驱动器
-      |
-      v
-CAN FD 接收中断
-      |
-      v
-接收缓冲区
-      |
-      v
-ZJ CAN FD 解码
-      |
-      v
-关节 ID 映射
-      |
-      v
-hand_controller 更新反馈
-      |
-      v
-EtherCAT TxPDO
-      |
-      v
-EtherCAT Master
+BSP_Canfd_IrqHandler()                     // CAN 中断将电机应答放入接收缓冲
+
+BSP_Canfd_RxPump()                         // 主循环取出应答
+    Motor_Manager_OnFrame()                // 匹配在途事务
+        Motor_ZhiJing_Decode()             // 解码 ZJ 应答
+        Mgr_Finish()                       // 结束事务并调用已注册的回调
+            Hand_Controller_OnMotorReply() // 更新命令执行结果或关节反馈
+
+Tactile_Manager_Poll()                     // 主循环推进本机触觉采集
+    Hand_Controller_SetTactileA()          // A 型样本就绪后更新快照
+    Hand_Controller_SetTactileB()          // 主板 B 型样本就绪后更新快照
+
+APPL_InputMapping()                        // 生成本从站的 TxPDO
+    Hand_Data_Subscribe()                  // 读取电机、触觉和从站状态快照
 ```
 
 **贯穿规则**：两入口常开、按槽级最后到达覆盖，不设运行时互斥；快照 seq 每次发布递增兼作上游观察的心跳，fb_tick 提供反馈数据年龄；fb_online 记录有过应答的节点；
