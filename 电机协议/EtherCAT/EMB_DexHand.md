@@ -19,7 +19,6 @@
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | //0x16nn | RxPDO Mapping (0x1600 - 0x17FF) |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| //0x1600 | Outputs process data mapping |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | 0x1600 | RECORD |  |  | Outputs process data mapping |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  | 1 | UINT64 | Controlword | 0x70100140 |  |  |  |  | ro |  |  |  |  |  |  |  |
 |  |  | 2 | UINT64 | Motor 6 Target | 0x70100240 |  |  |  |  | ro |  |  |  |  |  |  |  |
@@ -34,8 +33,7 @@
 | //0x18nn | TxPDO Paramter (0x1800 - 0x19FF) |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| //0x1Ann | TxPDO Mapping (0x1A00 - 0x1BFF) | NOTE: if no TxPDO mapping object is defined the will  be created automatically |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| //0x1A00 | Motor feedback mapping |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| //0x1Ann | TxPDO Mapping (0x1A00 - 0x1BFF) |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | 0x1A00 | RECORD |  |  | Motor feedback mapping |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  | 1 | UINT64 | Statusword | 0x60000140 |  |  |  |  | ro |  |  |  |  |  |  |  |
 |  |  | 2 | UINT64 | Motor 6 Actual | 0x60000240 |  |  |  |  | ro |  |  |  |  |  |  |  |
@@ -47,7 +45,6 @@
 |  |  | 8 | UINT64 | Motor 12 Actual | 0x60000840 |  |  |  |  | ro |  |  |  |  |  |  |  |
 |  |  | 9 | UINT64 | Motor 13 Actual | 0x60000940 |  |  |  |  | ro |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| //0x1A01 | Tactile data mapping |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | 0x1A01 | RECORD |  |  | Tactile data mapping |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  | 1 | UINT64 | Tactile A1 word 1 | 0x60000A40 |  |  |  |  | ro |  |  |  |  |  |  |  |
 |  |  | 2 | UINT64 | Tactile A1 word 2 | 0x60000B40 |  |  |  |  | ro |  |  |  |  |  |  |  |
@@ -68,7 +65,6 @@
 |  |  | 17 | UINT64 | Tactile B1 word 3 | 0x60001A40 |  |  |  |  | ro |  |  |  |  |  |  |  |
 |  |  | 18 | UINT64 | Tactile B1 word 4 | 0x60001B40 |  |  |  |  | ro |  |  |  |  |  |  |  |
 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| //0x1A02 | Heartbeat and fault mapping |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | 0x1A02 | RECORD |  |  | Heartbeat and fault mapping |  |  |  |  |  |  |  |  |  |  |  |  |  |
 |  |  | 1 | UINT64 | Heartbeat | 0x60001C40 |  |  |  |  | ro |  |  |  |  |  |  |  |
 |  |  | 2 | UINT64 | Fault flags | 0x60001D40 |  |  |  |  | ro |  |  |  |  |  |  |  |
