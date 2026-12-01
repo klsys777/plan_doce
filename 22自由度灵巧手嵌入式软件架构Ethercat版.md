@@ -119,45 +119,62 @@ EtherCAT 与 CAN FD 两个入口常开 hand_controller 提交同一份数据，�
 ### 4.3 整手完整数据流
 
 两条入口的数据都汇入本机 hand_controller 快照（21 电机槽 + 6 触觉槽）
-(用户提示词：各外设获取到数据，经解析后放到hand_controller，EC和CANFD接口可以获取和发送数据到hand_controller)
+(用户提示词：各外设获取到数据，经解析后放到hand_controller，EC和CANFD接口可以获取和发送数据到hand_controller，hand_controller收到数据立即下发，然后填充反馈数据。)
 **下行（命令 → 电机）**
 
 ```text
-EtherCAT 路径（已实现）：
-主站 RxPDO → APPL_OutputMapping 拷入 Outputs 视图
-→ APPL_Application 按块解析（U32 = [15:0]控制字 + [23:16]模式；REAL32 目标）
-→ Hand_Controller_CommitCommand 更新快照槽（槽级最后到达覆盖；ALL_STOP 清全部目标有效位；
-  清错控制字 0x0080 提交即清本机故障位）
-→ EC_Data_Exchange 直发：每节点顺序 控制字 → 模式 → 目标
-  （模式取自控制字 U32 的 [23:16]，8/9/10 对应位置 deg / 速度 rpm / 电流 mA）
-→ motor_manager 事务表（每节点同时 1 个待答事务，被占即丢弃）
-→ ZJ CAN FD 请求帧 0x0E0+node → 驱动器
-
-CAN FD 路径（待接入）：
-外部 CAN FD 控制器 → 主 MCU CAN0 → canfd_protocol 解析整手指令
-→ 主 MCU CommitCommand(HAND_SRC_CANFD)：本地 8 电机槽同上直发；
-副 MCU 的 13 电机指令经主副串口 UART7 → 副 MCU serial_link 组帧校验
-→ 副 CommitCommand → 副 EC_Data_Exchange → 副 3 路 CAN → 副 13 电机
+EtherCAT RxPDO
+      |
+      v
+PDO 数据解析
+      |
+      v
+提取控制字、模式、目标值
+      |
+      v
+关节 ID 映射
+      |
+      v
+motor_converter
+      |
+      v
+motor_manager
+      |
+      v
+ZJ CAN FD 编码
+      |
+      v
+CAN FD 发送
+      |
+      v
+电机驱动器
 ```
 
 **上行（电机 / 触觉 → 主站）**
 
 ```text
-电机反馈：
-驱动器应答 0x100+node → BSP CAN 中断入环形缓冲 → 主循环 RxPump
-→ Motor_Manager_OnFrame 按节点与 kind 对号 → Hand_Controller_OnMotorReply
-→ 回填 fb 槽（状态字 / 模式显示 / 实际值；错误应答或非零错误码置关节故障位）
-读插空：每次提交至多一条反馈读（实际位置 → 状态字 → 模式显示 → 错误码轮转），
-由提交节奏驱动；提交静默时下发与反馈读随之停止
-
-触觉：
-主 MCU：A 型 I²C（DMA 非阻塞采集）+ B 型串口 → SetTactileA / SetTactileB → 快照触觉槽
-
-出口分发：
-EtherCAT：APPL_Application 经 Publish 取整手快照 → 铺 Inputs 视图 → TxPDO；
-  从站 1 发布本地 8 电机 + A1/A2/B1，从站 2 发布本地 13 电机 + A3~A5，触觉不经主副串口转发
-CAN FD（待接入）：副 MCU 电机与触觉反馈经 UART7 回传主 MCU 缓入快照，
-  主 MCU 汇总整手 21 电机 + 6 触觉分帧上传；副 MCU 串口反馈带心跳与超时
+电机驱动器
+      |
+      v
+CAN FD 接收中断
+      |
+      v
+接收缓冲区
+      |
+      v
+ZJ CAN FD 解码
+      |
+      v
+关节 ID 映射
+      |
+      v
+hand_controller 更新反馈
+      |
+      v
+EtherCAT TxPDO
+      |
+      v
+EtherCAT Master
 ```
 
 **贯穿规则**：两入口常开、按槽级最后到达覆盖，不设运行时互斥；快照 seq 每次发布递增兼作上游观察的心跳，fb_tick 提供反馈数据年龄；fb_online 记录有过应答的节点；
