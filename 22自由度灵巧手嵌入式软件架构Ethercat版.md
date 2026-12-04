@@ -122,15 +122,15 @@ EtherCAT 路径的 TxPDO 映像由 hand_controller 持有；CAN FD 入口落地�
 
 **下行（命令 → 电机）**
 
-以下按当前固件的业务调用路径展开。缩进表示调用层级，方括号标出分支条件，`⇒` 表示通过初始化时注册的函数指针调用。SSC 根据同步配置触发 PDO 映射；CAN 邮箱由主循环单独推进。
+以下按当前固件的业务调用路径展开。缩进表示调用层级，方括号标出分支条件。SSC 根据同步配置触发 PDO 映射；CAN 邮箱由主循环单独推进。
 
 ```text
 PDO_OutputMapping()                               // SSC 收到本机 RxPDO
     HW_EscReadIsr()                               // 从 ESC 读到过程数据缓冲区
     APPL_OutputMapping()
-        Hand_ProcessRxPdo()                       // 直接解析 RxPDO：首槽控制字，其后每电机一槽目标位置
-            Hand_Command()                        // 控制字变化时处理一次（见 §6）
-                [ENABLE / DISABLE] Hand_StartBatch()  // 撤销未发帧，登记本机全部电机的控制字批次
+        Hand_Controller_ProcessRxPdo()            // 直接解析 RxPDO：首槽控制字，其后每电机一槽目标位置
+            Hand_Controller_HandleCommand()       // 控制字变化时处理一次（见 §6）
+                [ENABLE / DISABLE] Hand_Controller_StartBatch()  // 撤销未发帧，登记本机全部电机的控制字批次
             对每个本机节点按以下优先级选一项：
                 [有待发控制字] Motor_Manager_Write()  // 登记使能或失能写事务
                 [轮到反馈读]   Motor_Manager_Read()   // 读位置 / 状态字 / 模式 / 错误码，四个对象轮转
@@ -138,14 +138,14 @@ PDO_OutputMapping()                               // SSC 收到本机 RxPDO
             心跳加一
 
 Motor_Manager_Write() / Motor_Manager_Read()
-    Mgr_TxnClaim()                                // 尝试占用该节点的事务槽（每节点最多一个在途事务）
+    Motor_Manager_TxnClaim()                      // 尝试占用该节点的事务槽（每节点最多一个在途事务）
     Motor_ZhiJing_EncodeWrite() / EncodeGet()     // 编码 ZJ 请求
-    Mgr_TxnCommit()
+    Motor_Manager_TxnCommit()
 
 Motor_Manager_Poll()                              // main() 主循环，逐节点推进
-    Mgr_PollNode()
-        [待发送] s_send_fn ⇒ BSP_Canfd_MotorSend() // 向 CAN 邮箱提交已编码帧
-        [超时或发送失败] Mgr_Finish()              // 结束事务；控制字失败回报给应用
+    Motor_Manager_PollNode()
+        [待发送] BSP_Canfd_Send()                  // 向 CAN 邮箱提交已编码帧
+        [超时或发送失败] Motor_Manager_Finish()    // 结束事务；控制字失败回报 Hand_Controller_ProcessFeedback()
 ```
 
 **上行（电机 / 触觉 → 主站）**
@@ -154,34 +154,30 @@ Motor_Manager_Poll()                              // main() 主循环，逐节�
 BSP_Canfd_IrqHandler()                            // CAN 中断：把收到的帧放入本总线接收缓冲
 
 BSP_Canfd_RxPump()                                // main() 主循环：取出缓冲帧
-    s_rx_sink ⇒ Motor_Manager_OnFrame()
+    Motor_Manager_OnFrame()
         Motor_ZhiJing_Decode()                    // 解码节点、对象和应答类型
-        [与在途事务匹配] Mgr_Finish()
-            s_reply_hook ⇒ Hand_ProcessFeedback()
+        [与在途事务匹配] Motor_Manager_Finish()
+            Hand_Controller_ProcessFeedback()
                 [控制字应答] 推进使能 / 失能批次；失败则本机视为未使能
                 [位置应答]   写入映像对应电机的位置槽（低 4 字节）
                 [错误码应答] 置位或清除映像故障位
                 [其余对象]   不存储
 
 Tactile_Manager_Poll()                            // main() 主循环：推进本机采集
-    tact_a_poll()                                 // A 型 I²C，分多轮推进收发
-        [接收完成] tact_a_finish()
-            tact_a_verify_rsp()
+    Tactile_Manager_APoll()                       // A 型 I²C，分多轮推进收发
+        [接收完成] Tactile_Manager_AFinish()
+            Tactile_Manager_AVerifyRsp()
             [校验通过] Hand_Controller_SetTactileA()  // 48 字节载荷直接写入映像触觉槽
-    tact_b_poll()                                 // B 型串口，仅主板启用
-        [收齐样本] Hand_Controller_SetTactileB()      // 32 字节载荷直接写入映像触觉槽
+    Tactile_Manager_BPoll()                       // B 型串口，仅主板启用
+        [收齐样本] Hand_Controller_SetTactileB()   // 32 字节载荷直接写入映像触觉槽
 
 PDO_InputMapping()                                // SSC 准备本机 TxPDO
     APPL_InputMapping()
-        Hand_PublishTxPdo()                       // 刷新状态字，映像整块复制到 TxPDO
+        Hand_Controller_PublishTxPdo()            // 刷新状态字，映像整块复制到 TxPDO
     HW_EscWriteIsr()                              // 写回 ESC，供主站读取
 ```
 
-三个回调在 `main()` 初始化阶段绑定：
-
-- `Motor_Manager_Init(BSP_Canfd_MotorSend, systick_ms_get)` 指定 CAN 发送函数和毫秒时钟。
-- `BSP_Canfd_SetRxSink(Motor_Manager_OnFrame)` 指定接收缓冲出队后的处理函数。
-- `Motor_Manager_SetReplyHook(Hand_ProcessFeedback)` 指定电机事务的应答回调。
+模块间直接按函数名调用，不注册回调、不注入接口：`BSP_Canfd_RxPump()` 调 `Motor_Manager_OnFrame()`，motor_manager 调 `BSP_Canfd_Send()`、`systick_ms_get()` 和 `Hand_Controller_ProcessFeedback()`，tactile_manager 调 `Hand_Controller_SetTactileA / B()`。`Hand_Controller_ProcessFeedback()` 只在 `Motor_Manager_Finish()` 的关中断区内运行，自身不再加临界区。
 
 主循环每轮依次调用 `MainLoop()`、`BSP_Canfd_RxPump()`、`Motor_Manager_Poll()`、`Tactile_Manager_Poll()`。电机应答和触觉样本各自直接更新映像；TxPDO 映射读取当时已有的数据，失败的触觉样本被丢弃，映像保留上一完整样本。
 
@@ -215,7 +211,7 @@ main()
 
 ### 5.2 EtherCAT 回调边界
 
-SSC 在 `PDO_OutputMapping()` 中读取 ESC 输出并调用 `APPL_OutputMapping()`，后者把过程数据交给 `Hand_ProcessRxPdo()` 解析并登记电机事务；在 `PDO_InputMapping()` 中调用 `APPL_InputMapping()`，后者由 `Hand_PublishTxPdo()` 把反馈映像整块复制到 TxPDO 再写回 ESC。两个回调各只有一行，过程数据布局由 hand_controller 掌握。当前 `APPL_Application()` 为空。
+SSC 在 `PDO_OutputMapping()` 中读取 ESC 输出并调用 `APPL_OutputMapping()`，后者把过程数据交给 `Hand_Controller_ProcessRxPdo()` 解析并登记电机事务；在 `PDO_InputMapping()` 中调用 `APPL_InputMapping()`，后者由 `Hand_Controller_PublishTxPdo()` 把反馈映像整块复制到 TxPDO 再写回 ESC。两个回调各只有一行，过程数据布局由 hand_controller 掌握。当前 `APPL_Application()` 为空。
 
 | CAN / UART / I²C 中断 | 收发搬运和事件通知，不执行整手业务 |
 
