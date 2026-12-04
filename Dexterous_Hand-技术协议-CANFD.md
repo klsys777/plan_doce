@@ -147,10 +147,10 @@ CAN_ID = (dir << 21) | (device_id << 13) | (cmd << 5) | channel
 | 0x43 | - | - | 保留 |
 | 0x44 | CMD_GET_DEVICE_INFO | 读 | 查询设备信息 |
 | 0x45 | CMD_GET_VERSION | 读 | 查询固件版本 |
-| 0x46 | CMD_CALIBRATION | 读 / 写 | 校准模式，暂未实现 |
-| 0x47 | CMD_RESET | 写 | 控制器软件复位 |
+| 0x46 | CMD_CALIBRATION | 读 / 写 | 校准模式，暂不实现 |
+| 0x47 | CMD_RESET | 写 | 控制器软件复位，暂不实现 |
 | 0x48 | CMD_CLEAR_ERROR | 写 | 清除锁存错误 |
-| 0x49 | CMD_BOOT | 写 | 进入升级模式，电机不可控 |
+| 0x49 | CMD_BOOT | 写 | 进入升级模式，暂不实现 |
 | 0x4A~0x4F | - | - | 保留。升级后续帧另行定义 |
 
 
