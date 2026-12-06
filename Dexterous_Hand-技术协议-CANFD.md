@@ -185,7 +185,7 @@ CAN_ID = (dir << 21) | (device_id << 13) | (cmd << 5) | channel
 
 #### 0x44 CMD_GET_DEVICE_INFO
 
-请求 CAN_ID：`0x002880`（`channel=0`），LEN=0。响应有效 LEN=51、DLC=15，Byte51~Byte63 填 `0x00`。
+请求 CAN_ID：`0x002880`（`channel=0`），LEN=0。响应有效 LEN=50、DLC=15，Byte50~Byte63 填 `0x00`。
 
 | 字节 | 类型 | 内容 |
 |------|------|------|
@@ -193,7 +193,6 @@ CAN_ID = (dir << 21) | (device_id << 13) | (cmd << 5) | channel
 | Byte10~Byte29 | char[20] | 产品序列号 |
 | Byte30~Byte39 | char[10] | 软件版本号 |
 | Byte40~Byte49 | char[10] | 硬件版本号 |
-| Byte50 | uint8 | 左手 / 右手标志 |
 
 
 #### 0x13 CMD_GET_ERROR
