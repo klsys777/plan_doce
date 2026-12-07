@@ -275,9 +275,9 @@ User/
 ├─ Device/
 │  ├─ motor_manager.c/.h        电机事务引擎：写 / 读事务、应答对号、位置帧覆盖
 │  ├─ tactile_manager.c/.h      按角色采集本地 I²C / UART 触觉，样本直接写入 TxPDO 映像
-│  └─ serial_link.c/.h          主副串口命令及电机 / 触觉反馈、组帧与心跳（暂不实现）
+│  └─ serial_link.c/.h          主副串口命令及电机 / 触觉反馈、组帧与心跳
 ├─ Protocol/
-│  ├─ canfd_protocol.c/.h       对外 CAN FD 编解码（直接操作本路邮箱，暂不实现）
+│  ├─ canfd_protocol.c/.h       对外 CAN FD 编解码
 │  ├─ motor_protocol.h          协议公共类型：kind 语义与应答结构
 │  └─ motor_protocol_zhijing.c/.h  指境 CAN FD 编解码原语
 ├─ Config/
