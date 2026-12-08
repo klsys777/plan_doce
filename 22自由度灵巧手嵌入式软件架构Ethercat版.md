@@ -50,11 +50,11 @@ flowchart TB
 | 手指 CAN | CAN1：食指；CAN2：中指 | CAN0：拇指；CAN1：无名指；CAN2：小指 |
 | 对外 CAN FD | CAN0，整手命令入口与反馈出口 | 无 |
 | EtherCAT | 从站 1，本地 8 电机、2 个 A 型及 1 个 B 型触觉 | 从站 2，本地 13 电机、3 个 A 型触觉 |
-| 主副串口 | UART7：分发副 MCU 指令，接收其电机和触觉反馈 | UART7：接收主 MCU 指令，返回本地电机和触觉反馈 |
+| 主副串口 | UART7：转发命令给副 MCU，接收其实际值、错误位和触觉 | UART7：接收主 MCU 命令并执行，回传实际值、错误位，上传触觉 |
 | A 型触觉采集 | I²C1 / CN5、I²C2 / CN6，各接 1 个 | I²C0 / CN7、I²C1 / CN8、I²C2 / CN9，各接 1 个 |
 | B 型触觉采集 | 1 个 B 型接单路串口（暂按 USART0，待硬件确认）；USART1 / USART5 / UART3 预留 | 无 |
 | 对外上位机 RS-485 | USART2 + 收发器，本期暂不实现 | 无 |
-| 保护 | 管理本地输出及上行、串口异常 | 独立检测指令超时并管理本地输出 |
+| 保护 | 管理本地输出及上行；CAN FD 模式下检测副机离线并置错误位 | 管理本地输出；不检测主机失联 |
 
 主副 UART7 与 B 型触觉串口独立。EtherCAT 模式下，副 MCU 的周期电机指令直接来自自己的从站，不经主 MCU 转发。
 
@@ -112,40 +112,38 @@ flowchart TB
     T --> F --> H
 ```
 
-主副串口需定义帧长度、消息类型、会话 / 序号、CRC、心跳和超时。反馈载荷包含副 MCU 的 13 电机及 3 个 A 型触觉
+主副串口只搬运字节：帧头区分发送方，帧为 `帧头 | len | type | payload`，无校验、无序号，帧格式见 [Dexterous_Hand-主副Serial协议.md](Dexterous_Hand-主副Serial协议.md)。副 MCU 回传 13 电机的实际值、错误位和 3 个 A 型触觉；主 MCU 每 500 ms 发一帧状态作为心跳。
 
-EtherCAT 路径的 TxPDO 映像由 hand_controller 持有；CAN FD 入口落地时，由它自己的缓存和汇总承担整手数据，不与 EtherCAT 共用数据结构。
+EtherCAT 路径的 TxPDO 映像和 CAN FD 路径的电机缓存都由 hand_controller 持有，两者数据结构互不共用。
 
 ### 4.3 EtherCAT 路径完整数据流
 
-各外设数据经解析后直接进入 hand_controller：RxPDO 到达即解析并登记电机事务，电机应答和触觉样本到达即写入 TxPDO 映像，每个 TxPDO 帧把映像整块复制给 ESC。hand_controller 不保存整手快照，也不为 PDO 另设中转副本。
+两颗 MCU 各自解析本机的 RxPDO，运行目标在 PDO 回调内直接尝试提交到电机 CAN 邮箱。CAN 接收中断先收帧，主循环再解析应答并更新本机 TxPDO 映像。下一次输入映射发布当时可用的反馈。
 
 **下行（命令 → 电机）**
 
-以下按当前固件的业务调用路径展开。缩进表示调用层级，方括号标出分支条件。SSC 根据同步配置触发 PDO 映射；CAN 邮箱由主循环单独推进。
-
 ```text
-PDO_OutputMapping()                               // SSC 收到本机 RxPDO
-    HW_EscReadIsr()                               // 从 ESC 读到过程数据缓冲区
-    APPL_OutputMapping()
-        Hand_Controller_ProcessRxPdo()            // 直接解析 RxPDO：首槽控制字，其后每电机一槽目标位置
-            Hand_Controller_HandleCommand()       // 控制字变化时处理一次（见 §6）
-                [ENABLE / DISABLE] Hand_Controller_StartBatch()  // 撤销未发帧，登记本机全部电机的控制字批次
-            对每个本机节点按以下优先级选一项：
-                [有待发控制字] Motor_Manager_Write()  // 登记使能或失能写事务
-                [轮到反馈读]   Motor_Manager_Read()   // 读位置 / 状态字 / 模式 / 错误码，四个对象轮转
-                [运行中]       Motor_Manager_Write()  // 写目标位置；该节点已有未发出的位置帧则就地覆盖
-            心跳加一
+PDO_OutputMapping() → HW_EscReadIsr() → APPL_OutputMapping()
+    Hand_Controller_ProcessRxPdo(rxpdo)
+        首个 8 字节槽的低 16 位 → Hand_Controller_HandleCommand(command)
+        [使能 / 失能] Hand_Controller_StartBatch() 设置本机节点的 to_send 位
+        按 s_local.order 遍历本机电机，每节点每拍最多尝试一项
+            [to_send 有位] Motor_Manager_Write(MAP_CTRL_WORD, node, &word)
+                邮箱接受后清 to_send，置 waiting；未接受则保留到下拍
+            [无待发控制字且处于 RUN] 从第 1+i 槽的低 4 字节取 float 角度
+                Motor_Manager_SetPosition(node, deg) → Motor_Manager_Write(MAP_TARGET_POS, node, &deg)
+                本拍未提交则跳过，下拍使用新 RxPDO 的目标
+        本机 RxPDO 心跳计数加一
 
-Motor_Manager_Write() / Motor_Manager_Read()
-    Motor_Manager_TxnClaim()                      // 尝试占用该节点的事务槽（每节点最多一个在途事务）
-    Motor_ZhiJing_EncodeWrite() / EncodeGet()     // 编码 ZJ 请求
-    Motor_Manager_TxnCommit()
-
-Motor_Manager_Poll()                              // main() 主循环，逐节点推进
-    Motor_Manager_PollNode()
-        [待发送] BSP_Canfd_Send()                  // 向 CAN 邮箱提交已编码帧
-        [超时或发送失败] Motor_Manager_Finish()    // 结束事务；控制字失败回报 Hand_Controller_ProcessFeedback()
+Motor_Manager_Send(kind, node, val)
+    Hand_Config_BusOf(node) → 本机 CAN 通道；在临界区检查该节点是否已在等应答
+    [写请求] Motor_ZhiJing_Target(bus, node, kind, val)
+        8 字节标准帧：02 | 对象索引低字节、高字节 | 对象值 | 剩余字节补零
+        BSP_Canfd_Send(bus, 0x0E0 + node, frame, 8)
+            mb = 8 + (can_id % 8)；检查该邮箱的硬件 CODE
+            [忙] 返回 BUSY；[空闲] BSP_Canfd_TxMailboxTrigger() → can_mailbox_config()
+    [邮箱接受] 记录对象和 sent_at_ms，置 waiting；每个节点最多一个在途事务
+    [节点忙、参数无效或邮箱未接受] 返回 false
 ```
 
 **上行（电机 / 触觉 → 主站）**
@@ -158,8 +156,8 @@ BSP_Canfd_RxPump()                                // main() 主循环：取出�
         Motor_ZhiJing_Decode()                    // 解码节点、对象和应答类型
         [与在途事务匹配] Motor_Manager_Finish()
             Hand_Controller_ProcessFeedback()
-                [控制字应答] 推进使能 / 失能批次；失败则本机视为未使能
-                [位置应答]   写入映像对应电机的位置槽（低 4 字节）
+                [控制字应答] 推进使能 / 失能批次；失败则本机视为未使能；成功应答带当前位置，写位置槽
+                [成功写应答] 应答带当前位置，写入映像对应电机的位置槽（低 4 字节）
                 [错误码应答] 置位或清除映像故障位
                 [其余对象]   不存储
 
@@ -177,60 +175,126 @@ PDO_InputMapping()                                // SSC 准备本机 TxPDO
     HW_EscWriteIsr()                              // 写回 ESC，供主站读取
 ```
 
-模块间直接按函数名调用，不注册回调、不注入接口：`BSP_Canfd_RxPump()` 调 `Motor_Manager_OnFrame()`，motor_manager 调 `BSP_Canfd_Send()`、`systick_ms_get()` 和 `Hand_Controller_ProcessFeedback()`，tactile_manager 调 `Hand_Controller_SetTactileA / B()`。`Hand_Controller_ProcessFeedback()` 只在 `Motor_Manager_Finish()` 的关中断区内运行，自身不再加临界区。
 
 主循环每轮依次调用 `MainLoop()`、`BSP_Canfd_RxPump()`、`Motor_Manager_Poll()`、`Tactile_Manager_Poll()`。电机应答和触觉样本各自直接更新映像；TxPDO 映射读取当时已有的数据，失败的触觉样本被丢弃，映像保留上一完整样本。
 
+### 4.4 CAN FD 路径完整数据流
 
+对外 CAN FD 命令经 canfd_protocol 完成长度检查和协议单位换算后，交给 hand_controller：本机电机的命令经 `Motor_Manager_Post` 投递，motor_manager 按"每节点每类只保留最新值"在节点事务空闲时发出；电机应答写入 hand_controller 的 21 电机缓存（电机单位）。CAN FD 读命令只从缓存换算后即时应答，不等电机。主 MCU 上属于副 MCU 的节点，命令由 serial_link 原样转发，副 MCU 的实际值经串口回写同一份缓存，错误位另存于 serial_link。副链路的活动期用于副机反馈和在线状态管理；电机错误码仅在显式诊断时读取。
 
+**下行（CAN FD 命令 → 电机）**
+
+```text
+BSP_Canfd_IrqHandler()                            // CAN0 中断：29 位扩展帧放入接收环
+
+BSP_Canfd_RxPump()                                // main() 主循环：取出缓冲帧
+    [扩展帧] Canfd_Protocol_OnFrame()             // 仅主 MCU；dir=1 或 device_id 不符丢弃
+        Hand_Controller_FdHost()                  // 进入 / 保持活动期（1 s）
+        [写命令 0x00~0x05、0x48] Canfd_Protocol_OnWrite()
+            长度检查、模式值范围检查              // 不足 / 非法：使能类回状态 1，目标值写入忽略
+            [位置 / 速度 / 扭矩] Canfd_Protocol_OnTarget()
+                协议单位 → 电机单位                // 0.01° → 度；速度原值 RPM；6.5 mA → mA
+                Hand_Controller_FdTarget(kind, channel, value)  // 本机节点 Motor_Manager_Post()；涉及副机节点返回 true
+                [涉及副机] Serial_Link_SendTarget() // 0xA5 / 0x02 位置、0x03 速度、0x04 扭矩：channel + 副机 13 个 float，原样转发
+            [使能 / 失能 / 模式 / 清错]
+                CAN FD 的 0x02 + 模式值 → 控制 cmd 0x02～0x04 // 模式值并入 cmd；使能 / 失能 / 清错 cmd 不变
+                Hand_Controller_FdControl(cmd, channel)       // 本机节点 Motor_Manager_Post()；所有涉及的节点参与应答跟踪；整手模式统一切换
+                [涉及副机] Serial_Link_SendControl() // 0xA5 / 0x01：cmd、channel
+                登记待回复，由 Canfd_Protocol_Poll() 在应答齐后回（见上行）
+    [标准帧] Motor_Manager_OnFrame()              // 本机电机应答，同 §4.3
+
+Motor_Manager_Poll()                              // main() 主循环，逐节点
+    [待答已达 20 ms] Motor_Manager_Finish() 释放节点
+    [节点空闲且有 Post 值] Motor_Manager_Flush()
+        控制字 > 模式 > 位置 > 速度 > 电流，每轮每节点至多选一项
+        [位置] Motor_Manager_SetPosition()；[其他] Motor_Manager_Write()
+            Motor_Manager_Send() → Motor_ZhiJing_Target() → BSP_Canfd_Send()，同 §4.3
+        邮箱接受后清该类待发位；未接受则保留，后续同类 Post 可覆盖为最新值
+
+Hand_Controller_FdPoll()                          // 控制类请求在 50 ms 内未收齐时结束等待
+
+Serial_Link_Poll()                                // main() 主循环
+    Serial_Link_RxPoll()                          // 收 UART7，见上行
+    主：每 500 ms 发状态帧，并做副机离线判定；副：活动期内每 3 ms 上传触觉
+    Serial_Link_TxPoll()                          // 发送环 → UART7 DMA
+```
+
+**上行（电机 / 副 MCU → CAN FD 应答）**
+
+```text
+BSP_Canfd_RxPump()
+    Motor_Manager_OnFrame()                       // 本机电机应答
+        [与在途事务匹配] Motor_Manager_Finish()
+            Hand_Controller_ProcessFeedback()
+                [EtherCAT 映像]  同 §4.3
+                Hand_Controller_FdReply()
+                    [控制字 / 模式应答] 清除应答等待位，失败置失败位
+                    [错误码]            原样写缓存
+                    [成功写应答] DATA 是当前位置；位置模式更新 s_fd_actual，速度 / 电流模式不从位置反馈更新实际值缓存
+
+Serial_Link_Poll() → Serial_Link_RxPoll()         // UART7，只认对端帧头，收齐一帧即处理
+    副 MCU（收 0xA5）→ Serial_Link_OnHostFrame()：
+        [控制帧 0x01]
+            Hand_Controller_FdHost()
+            Hand_Controller_FdControl()               // 只执行 channel 涉及的本机节点
+            0x5A / 0x04：控制应答，只有状态 2 字节
+        [目标帧 0x02 位置 / 0x03 速度 / 0x04 扭矩]
+            Hand_Controller_FdHost()
+            Hand_Controller_FdTarget()                // 13 个 float 还原为节点数组，只执行 channel 涉及的本机节点
+            0x5A / 0x01：状态 2 字节 + 13 个电机当前模式的实际值（float）
+        [状态帧 0x05，active = 1]
+            Hand_Controller_FdHost()
+            0x5A / 0x02：状态 2 字节 + 13 个电机错误位按位或（Canfd_Protocol_ErrorBits()）
+        Serial_Link_Poll()  [活动期内每 3 ms]
+            Hand_Controller_GetTactileA() × 3         // 从映像拷出 A3～A5，与 TxPDO 发布是同一份
+            0x5A / 0x03：状态 2 字节 + 144 字节触觉
+    主 MCU（收 0x5A）→ Serial_Link_OnPeerFrame()：
+        刷新副机在线时刻
+        Hand_Controller_FdPeerOk()                    // 状态位为 0 的节点：使能 / 模式写成功
+        [实际值帧 0x01] Hand_Controller_FdSetActual() // 写入缓存，电机单位
+        [错误帧 0x02]   副机错误位
+        [触觉帧 0x03]   缓存 144 字节（CAN FD 读触觉 0x14 暂未实现）
+        [控制应答 0x04] 只有状态位，上面的 FdPeerOk 已处理
+        Serial_Link_Poll()
+            [活动期内 1500 ms 收不到副机任何帧] 副机离线
+
+Canfd_Protocol_OnFrame()                          // 读 / 配置命令即时应答，不等电机
+    [0x10~0x12] Canfd_Protocol_OnRead()           // 缓存 → 协议单位；只有与当前模式一致的那一项有值，其余读回 0
+    [0x13]      整手 2 字节：本机电机错误码映射成协议错误位 | 副机错误位，副机离线再置 Bit4 / Bit5；单电机暂不实现
+    [0x40 / 0x41] Canfd_Protocol_OnConfig()       // len = 0 读当前值，否则只校验范围；保存命令回状态 2
+    [0x44 / 0x45] Canfd_Protocol_OnDeviceInfo() / OnVersion()
+    [0x42 / 0x46 / 0x47 / 0x49] 回状态 2
+        Canfd_Protocol_Reply()                    // 响应 ID = 请求 ID | 0x200000，补齐到合法 DLC
+            BSP_Canfd_SendExt()                   // 邮箱 1～4，返回本次提交结果
+
+Canfd_Protocol_Poll()                             // main() 主循环，仅主 MCU
+    [有待回复] Hand_Controller_FdAck()
+        [应答齐 / 50 ms 超时] Canfd_Protocol_Reply()   // 状态 0 / 2；邮箱全忙则保留，下一轮重发
+```
 
 ## 5. 主流程与调度
 
 ### 5.1 初始化与调用关系
 
-以下只展示关键调用关系；除 SSC 现有入口与已实现的 hand_controller / motor_manager / tactile_manager 外，其余模块名为设计名称。
+电机 CAN 与对外 CAN FD 共用初始化入口。固定邮箱和事务超时属于电机路径；主 MCU 的 CAN0 独立处理对外扩展帧。
 
 ```text
 main()
-├─ 初始化时钟、MPU / Cache（DMA 缓冲区置于非缓存区）和角色识别 GPIO，保持禁止运动
-├─ 等待电平稳定、连续采样并锁定角色；失败则进入配置故障
-├─ 根据锁定角色加载映射，初始化外设、通信缓冲与命令来源状态
-├─ 初始化电机管理、状态管理；两颗 MCU 按角色初始化本地触觉
-├─ 初始化 EtherCAT：HW_Init() → MainInit()，同时保留 CAN FD / 主副串口入口
-└─ 主循环
-   ├─ 通信处理：持续调用 MainLoop()，并有界处理 CAN FD / 主副串口事件
-   ├─ 状态检查：指令有效期、设备在线和输出许可
-   ├─ 控制调度：提交完整命令，推进本地 CAN 发送
-   ├─ 反馈处理：解析电机回复并更新本地状态
-   ├─ 触觉调度：两颗 MCU 按采样周期推进本地 I²C，主 MCU 另推进 B 型串口
-   └─ 状态发布：EtherCAT 路径由 TxPDO 映像随每个 TxPDO 帧发布；CAN FD 和主副串口的汇总待实现
-
-中断 / DMA：收帧、记录时间、更新完成标志或投递事件
-            → 主循环解析和处理业务
+    锁定主 / 副角色并初始化应用映像
+    BSP_Canfd_Init(CAN0 / CAN1 / CAN2)
+        [主 MCU、CAN0] 对外扩展帧：MB0 收，MB1～4 发
+        [电机通道] MB8～15 初始化为 TX inactive
+    Motor_Manager_Init() → 本机各节点在 MB[node % 8] 配置 0x100 + node 应答接收邮箱
+    初始化本机触觉、主副串口和 EtherCAT（HW_Init → MainInit）
+    主循环按顺序执行
+        MainLoop()                  SSC 服务；PDO 映射随同步配置触发
+        BSP_Canfd_RxPump()          标准帧进入电机应答处理，扩展帧进入对外协议
+        Motor_Manager_Poll()        检查应答超时，发送 Post 保留的最新值
+        Tactile_Manager_Poll()      推进 A 型采集，主 MCU 同时推进 B 型采集
+        Hand_Controller_FdPoll()    检查 CAN FD 控制批次的应答期限
+        Serial_Link_Poll()          处理主副帧和串口发送
+        [仅主 MCU] Canfd_Protocol_Poll() 提交延迟控制应答
 ```
-
-### 5.2 EtherCAT 回调边界
-
-SSC 在 `PDO_OutputMapping()` 中读取 ESC 输出并调用 `APPL_OutputMapping()`，后者把过程数据交给 `Hand_Controller_ProcessRxPdo()` 解析并登记电机事务；在 `PDO_InputMapping()` 中调用 `APPL_InputMapping()`，后者由 `Hand_Controller_PublishTxPdo()` 把反馈映像整块复制到 TxPDO 再写回 ESC。两个回调各只有一行，过程数据布局由 hand_controller 掌握。当前 `APPL_Application()` 为空。
-
-| CAN / UART / I²C 中断 | 收发搬运和事件通知，不执行整手业务 |
-
-### 5.5 ZJ CAN FD 协议适配要点
-
-参考 [ZJ-关节模组CANFD通信协议.md](电机协议/ZJ-关节模组CANFD通信协议.md)，该协议仍在修订，以下作为当前适配基线。
-
-| 项目 | 当前协议与软件处理 |
-| --- | --- |
-| 链路 | 11 位标准 ID、CAN FD、BRS；仲裁段 1 Mbit/s、数据段 2 Mbit/s，采样点目标均为 83.3%，需按时钟配置复核 |
-| 帧格式 | 普通对象 8 字节、PID 对象 16 字节；小端编码。16 字节对应 DLC 编码 0xA，不把长度与 DLC 混用 |
-| 节点映射 | ZJ 协议允许 Node ID 0～21；本项目使用 0～20，对应整手逻辑 ID 1～21；通过配置表转换 |
-| 控制 | 使能 / 失能、故障复位；CSP 位置、CSV 速度、CST 电流；切换模式在失能状态执行并读回确认；MIT 暂未实现 |
-| 反馈 | 位置、速度、电流、状态和错误码按对象读取；写入应答只说明对象已接受，不代表运动完成 |
-| 单位 | 位置示例为度、速度为 RPM、电流为 mA；0x6071 / 0x6077 当前按电流处理，不直接作为 N·m 力矩；符号和范围随修订确认 |
-| 应答关联 | 按 CAN 通道、Node ID、TYPE 和 INDEX 匹配；初版建议每节点最多一个待应答事务，异步推进，禁止无界等待 |
-| 协议缺口 | 心跳载荷 / 周期、通信超时动作、目标执行时刻未完整定义；超时后同类重试的迟到应答难以区分，不承诺严格逐周期关联 |
-
-拇指的五电机总线若每周期对每个电机写一个目标并读位置、速度、电流，按每请求一个应答计算，共 **5 ×（2 + 3 × 2）= 40 帧 / 周期**。若要求 1 kHz，就是单总线每秒 40000 帧；必须计算线速占用并测量电机应答延迟，不能只按 8 字节载荷估算。
 
 ## 6. 命令、反馈与故障管理
 
@@ -244,7 +308,7 @@ SSC 在 `PDO_OutputMapping()` 中读取 ESC 输出并调用 `APPL_OutputMapping(
 
 EtherCAT 路径下，每颗 MCU 的 hand_controller 只拥有本地数据：本地电机的目标处理、批次状态和一份 TxPDO 映像（本地电机位置、本地触觉、心跳、故障位）。主 MCU 的本地电机为 ID 6～13，触觉为 2 个 A 型和 1 个 B 型；副 MCU 的本地电机为 ID 1～5、14～21，触觉为 3 个 A 型。两从站的 TxPDO 各自只发布本地数据，由主站按关节和传感器编号合并。
 
-CAN FD 路径落地时，主 MCU 需额外缓存副 MCU 经串口回传的电机和触觉反馈，汇总为 21 电机、6 触觉的整手数据后上传；该缓存属于 CAN FD 路径，不改变传感器采集归属，也不借用 EtherCAT 的映像。
+CAN FD 路径下，主 MCU 的 hand_controller 缓存 21 个电机的实际值与错误码（电机单位）：本机位置模式的实际值来自写应答；副机实际值经串口回填，副机错误位由 serial_link 单独汇总；副 MCU 触觉由主机缓存最近一包。该缓存不改变传感器采集归属，也不借用 EtherCAT 的映像。
 
 **控制字**：低 16 位，值变化时处理一次，被忽略的命令不排队。
 
@@ -259,7 +323,7 @@ CAN FD 路径落地时，主 MCU 需额外缓存副 MCU 经串口回传的电机
 **状态字**：0 空闲、1 运行、2 故障、3 忙（批次在途），优先级为忙 > 故障 > 运行 > 空闲。状态字回到非忙只表示批次结束，不代表成功：任一电机拒绝或不应答（本期不重试）即视为未使能，之后 RUN 被忽略。
 
 
-在 EtherCAT 模式，主站负责跨从站的整手停机协调，两颗 MCU 各自执行本地保护；CAN FD 模式由主 MCU 发起跨板协调，副 MCU 同时独立监测串口超时后本地广播急停。
+在 EtherCAT 模式，主站负责跨从站的整手停机协调，两颗 MCU 各自执行本地保护；CAN FD 模式由主 MCU 发起跨板协调，主 MCU 在活动期内检测副 MCU 离线并置电机掉线、传感器掉线错误位；副 MCU 不检测主机失联。
 
 ## 7. 文件结构
 
@@ -269,15 +333,15 @@ CAN FD 路径落地时，主 MCU 需额外缓存副 MCU 经串口回传的电机
 User/
 ├─ main.c                       启动、角色锁定、初始化与主循环入口
 ├─ App/
-│  ├─ hand_controller.c/.h      命令直达与 TxPDO 映像所有者：RxPDO 解析、控制字与批次、反馈与触觉写入映像、TxPDO 发布
+│  ├─ hand_controller.c/.h      命令直达与 TxPDO 映像所有者：RxPDO 解析、控制字与批次、反馈与触觉写入映像、TxPDO 发布；CAN FD 路径的待发命令与电机实际值 / 错误码缓存
 │  ├─ safety_manager.c/.h       输出许可、超时与故障处理（暂不实现）
 │  └─ diagnostics.c/.h          周期时序、总线占用与故障计数（暂不实现）
 ├─ Device/
-│  ├─ motor_manager.c/.h        电机事务引擎：写 / 读事务、应答对号、位置帧覆盖
+│  ├─ motor_manager.c/.h        电机事务引擎：写 / 读事务、应答对号、位置帧覆盖；CAN FD 路径的每节点每类最新值待发（Post）
 │  ├─ tactile_manager.c/.h      按角色采集本地 I²C / UART 触觉，样本直接写入 TxPDO 映像
-│  └─ serial_link.c/.h          主副串口命令及电机 / 触觉反馈、组帧与心跳
+│  └─ serial_link.c/.h          主副串口只搬运字节：组帧、心跳、副机触觉上传与离线判定
 ├─ Protocol/
-│  ├─ canfd_protocol.c/.h       对外 CAN FD 编解码
+│  ├─ canfd_protocol.c/.h       对外 CAN FD 编解码与协议单位换算
 │  ├─ motor_protocol.h          协议公共类型：kind 语义与应答结构
 │  └─ motor_protocol_zhijing.c/.h  指境 CAN FD 编解码原语
 ├─ Config/
