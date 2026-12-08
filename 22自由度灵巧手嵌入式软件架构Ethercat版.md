@@ -114,7 +114,7 @@ flowchart TB
 
 主副串口只搬运字节：帧头区分发送方，帧为 `帧头 | len | type | payload`，无校验、无序号，帧格式见 [Dexterous_Hand-主副Serial协议.md](Dexterous_Hand-主副Serial协议.md)。副 MCU 回传 13 电机的实际值、错误位和 3 个 A 型触觉；主 MCU 每 500 ms 发一帧状态作为心跳。
 
-EtherCAT 路径的 TxPDO 映像和 CAN FD 路径的电机缓存都由 hand_controller 持有，两者数据结构互不共用。
+EtherCAT 将角度写入 `s_tx[s_layout.pos_slot[node]]` 的低 4 字节，位置槽由 `hand_config.c` 的本机节点顺序决定（槽 0 为状态字）。CAN FD 用独立的 `s_fd_actual[node]` 保存当前模式的实际值。
 
 ### 4.3 EtherCAT 路径完整数据流
 
@@ -128,10 +128,10 @@ PDO_OutputMapping() → HW_EscReadIsr() → APPL_OutputMapping()
         首个 8 字节槽的低 16 位 → Hand_Controller_HandleCommand(command)
         [使能 / 失能] Hand_Controller_StartBatch() 设置本机节点的 to_send 位
         按 s_local.order 遍历本机电机，每节点每拍最多尝试一项
-            [to_send 有位] Motor_Manager_Write(MAP_CTRL_WORD, node, &word)
+            [to_send 有位] Motor_Manager_SetCtrlWord(node, word)
                 邮箱接受后清 to_send，置 waiting；未接受则保留到下拍
             [无待发控制字且处于 RUN] 从第 1+i 槽的低 4 字节取 float 角度
-                Motor_Manager_SetPosition(node, deg) → Motor_Manager_Write(MAP_TARGET_POS, node, &deg)
+                Motor_Manager_SetPosition(node, deg) → Motor_Manager_Send(MAP_TARGET_POS, node, &deg)
                 本拍未提交则跳过，下拍使用新 RxPDO 的目标
         本机 RxPDO 心跳计数加一
 
@@ -176,11 +176,11 @@ PDO_InputMapping()                                // SSC 准备本机 TxPDO
 ```
 
 
-主循环每轮依次调用 `MainLoop()`、`BSP_Canfd_RxPump()`、`Motor_Manager_Poll()`、`Tactile_Manager_Poll()`。电机应答和触觉样本各自直接更新映像；TxPDO 映射读取当时已有的数据，失败的触觉样本被丢弃，映像保留上一完整样本。
+主循环先处理 EtherCAT，再取 CAN 接收帧、推进电机事务和触觉采集，完整顺序见 §5.1。若本轮输入映射早于 CAN 应答处理，新位置在下一次 TxPDO 发布时可见。
 
 ### 4.4 CAN FD 路径完整数据流
 
-对外 CAN FD 命令经 canfd_protocol 完成长度检查和协议单位换算后，交给 hand_controller：本机电机的命令经 `Motor_Manager_Post` 投递，motor_manager 按"每节点每类只保留最新值"在节点事务空闲时发出；电机应答写入 hand_controller 的 21 电机缓存（电机单位）。CAN FD 读命令只从缓存换算后即时应答，不等电机。主 MCU 上属于副 MCU 的节点，命令由 serial_link 原样转发，副 MCU 的实际值经串口回写同一份缓存，错误位另存于 serial_link。副链路的活动期用于副机反馈和在线状态管理；电机错误码仅在显式诊断时读取。
+主 MCU 解出目标并换算单位。本机目标交给 `Motor_Manager_Post()`，同一节点同类目标只保留最新值；涉及副机的目标经 UART7 转发。对外查询统一读取主机的 `s_fd_actual[node]`：本机节点来自电机应答，副机节点来自最近一次串口 `ACTUAL` 回包。
 
 **下行（CAN FD 命令 → 电机）**
 
@@ -198,7 +198,7 @@ BSP_Canfd_RxPump()                                // main() 主循环：取出�
                 [涉及副机] Serial_Link_SendTarget() // 0xA5 / 0x02 位置、0x03 速度、0x04 扭矩：channel + 副机 13 个 float，原样转发
             [使能 / 失能 / 模式 / 清错]
                 CAN FD 的 0x02 + 模式值 → 控制 cmd 0x02～0x04 // 模式值并入 cmd；使能 / 失能 / 清错 cmd 不变
-                Hand_Controller_FdControl(cmd, channel)       // 本机节点 Motor_Manager_Post()；所有涉及的节点参与应答跟踪；整手模式统一切换
+                Hand_Controller_FdControl(cmd, channel)       // 模式变化时清零该节点 ACTUAL；重复设置同一模式保留读数，仍投递命令
                 [涉及副机] Serial_Link_SendControl() // 0xA5 / 0x01：cmd、channel
                 登记待回复，由 Canfd_Protocol_Poll() 在应答齐后回（见上行）
     [标准帧] Motor_Manager_OnFrame()              // 本机电机应答，同 §4.3
@@ -207,7 +207,7 @@ Motor_Manager_Poll()                              // main() 主循环，逐节�
     [待答已达 20 ms] Motor_Manager_Finish() 释放节点
     [节点空闲且有 Post 值] Motor_Manager_Flush()
         控制字 > 模式 > 位置 > 速度 > 电流，每轮每节点至多选一项
-        [位置] Motor_Manager_SetPosition()；[其他] Motor_Manager_Write()
+        按待发类型取值
             Motor_Manager_Send() → Motor_ZhiJing_Target() → BSP_Canfd_Send()，同 §4.3
         邮箱接受后清该类待发位；未接受则保留，后续同类 Post 可覆盖为最新值
 
@@ -226,11 +226,10 @@ BSP_Canfd_RxPump()
     Motor_Manager_OnFrame()                       // 本机电机应答
         [与在途事务匹配] Motor_Manager_Finish()
             Hand_Controller_ProcessFeedback()
-                [EtherCAT 映像]  同 §4.3
+                [成功写应答] DATA 角度写入本机 TxPDO 位置槽；当前为位置模式时，同时写 s_fd_actual[node]
                 Hand_Controller_FdReply()
                     [控制字 / 模式应答] 清除应答等待位，失败置失败位
                     [错误码]            原样写缓存
-                    [成功写应答] DATA 是当前位置；位置模式更新 s_fd_actual，速度 / 电流模式不从位置反馈更新实际值缓存
 
 Serial_Link_Poll() → Serial_Link_RxPoll()         // UART7，只认对端帧头，收齐一帧即处理
     副 MCU（收 0xA5）→ Serial_Link_OnHostFrame()：
@@ -241,7 +240,7 @@ Serial_Link_Poll() → Serial_Link_RxPoll()         // UART7，只认对端帧�
         [目标帧 0x02 位置 / 0x03 速度 / 0x04 扭矩]
             Hand_Controller_FdHost()
             Hand_Controller_FdTarget()                // 13 个 float 还原为节点数组，只执行 channel 涉及的本机节点
-            0x5A / 0x01：状态 2 字节 + 13 个电机当前模式的实际值（float）
+            立即组 ACTUAL：2 字节状态 + 按副机节点顺序读取的 13 个 s_fd_actual 值（float）；新目标仅已登记
         [状态帧 0x05，active = 1]
             Hand_Controller_FdHost()
             0x5A / 0x02：状态 2 字节 + 13 个电机错误位按位或（Canfd_Protocol_ErrorBits()）
@@ -251,7 +250,7 @@ Serial_Link_Poll() → Serial_Link_RxPoll()         // UART7，只认对端帧�
     主 MCU（收 0x5A）→ Serial_Link_OnPeerFrame()：
         刷新副机在线时刻
         Hand_Controller_FdPeerOk()                    // 状态位为 0 的节点：使能 / 模式写成功
-        [实际值帧 0x01] Hand_Controller_FdSetActual() // 写入缓存，电机单位
+        [实际值帧 0x01] Hand_Controller_FdSetActual() 将各 float 原样写入主机 s_fd_actual[node]
         [错误帧 0x02]   副机错误位
         [触觉帧 0x03]   缓存 144 字节（CAN FD 读触觉 0x14 暂未实现）
         [控制应答 0x04] 只有状态位，上面的 FdPeerOk 已处理
@@ -271,6 +270,19 @@ Canfd_Protocol_Poll()                             // main() 主循环，仅主 M
     [有待回复] Hand_Controller_FdAck()
         [应答齐 / 50 ms 超时] Canfd_Protocol_Reply()   // 状态 0 / 2；邮箱全忙则保留，下一轮重发
 ```
+
+**报文示例：副机内部节点 2，目标 90°，实际反馈 42.5°**
+
+假设设备号为 1、节点处于位置模式、初始反馈为 0°。外部通道从 1 编号，内部节点从 0 编号；`0x00002063` 选中节点 2，`0x00002062` 选中节点 1。下表为按协议推导的示例。
+
+| 顺序 | 链路 | 报文及落点 |
+| --- | --- | --- |
+| 1 | 上位机 → 主 MCU，扩展帧 | `0x00002063 / 28 23`。小端 `0x2328 = 9000`，按 `0.01°` 换算为 `90°`。写目标无外部应答。 |
+| 2 | 主 MCU → 副 MCU，UART7 | `A5 35 02 03` 后接 13 个 float。通道 3 选中第 3 项，`00 00 B4 42` 表示 `90.0f`。副机登记目标，立即组 `5A 36 01` 实际值包，该节点此时仍为 `0°`。 |
+| 3 | 副 MCU ↔ 电机，CAN0 标准帧 | 副机发送 `0x0E2 / 02 7A 60 00 00 B4 42 00`；电机回复 `0x102 / 82 7A 60 00 00 2A 42 00`。字节 3～6 为 `42.5f`。 |
+| 4 | 副机本地 | 匹配应答后，`42.5°` 写入 `s_tx[3]` 低 4 字节，供下次 TxPDO 发布。节点 2 处于位置模式，副机还将 `42.5f` 写入 `s_fd_actual[2]`。 |
+| 5 | 副 MCU → 主 MCU，UART7 | 下次收到目标包时，副机读取已有反馈并回 `5A 36 01`。若第 3 个 float 仍为 `42.5f`，主机解析后将它写入自己的 `s_fd_actual[2]`。外部读位置仅查询主机缓存。 |
+| 6 | 上位机 ↔ 主 MCU，扩展帧 | 发 `0x00002203` 读位置。缓存更新后回 `0x00202203 / E8 01 00 00 00 00 00 00`：`42.5 / 0.087` 截为 `488`。缓存更新前读到上一次回传值。 |
 
 ## 5. 主流程与调度
 
@@ -308,7 +320,7 @@ main()
 
 EtherCAT 路径下，每颗 MCU 的 hand_controller 只拥有本地数据：本地电机的目标处理、批次状态和一份 TxPDO 映像（本地电机位置、本地触觉、心跳、故障位）。主 MCU 的本地电机为 ID 6～13，触觉为 2 个 A 型和 1 个 B 型；副 MCU 的本地电机为 ID 1～5、14～21，触觉为 3 个 A 型。两从站的 TxPDO 各自只发布本地数据，由主站按关节和传感器编号合并。
 
-CAN FD 路径下，主 MCU 的 hand_controller 缓存 21 个电机的实际值与错误码（电机单位）：本机位置模式的实际值来自写应答；副机实际值经串口回填，副机错误位由 serial_link 单独汇总；副 MCU 触觉由主机缓存最近一包。该缓存不改变传感器采集归属，也不借用 EtherCAT 的映像。
+串口 `ACTUAL` 按节点透传当前模式的实际值，单位由模式决定。当前 ZJ 写应答提供角度，因此本机仅在位置模式下用该应答更新 `s_fd_actual`；切到速度或力矩模式后，该项为 0，等待对应物理量的反馈。主机另由 `serial_link` 保存副机错误位和最近一包触觉。
 
 **控制字**：低 16 位，值变化时处理一次，被忽略的命令不排队。
 
